@@ -68,6 +68,8 @@ $LOGDIR      = Join-Path $ROOT 'logs'
 $DDISCRIPT   = Join-Path $ROOT 'flc_ddi.py'
 $LOGFILE     = Join-Path $LOGDIR 'flc.log'
 $REQUIREMENTS = Join-Path $ROOT 'requirements.txt'
+$AMAPKEY     = Join-Path $DATADIR 'amap-key.txt'
+$MAPPROVIDER = Join-Path $DATADIR 'map-provider.txt'
 
 $AMDS_SERVICE = 'Apple Mobile Device Service'
 $DRIVER_URL   = 'https://swcdn.apple.com/content/downloads/20/49/047-76422/qcw2a7028lr8yp4rdkrfyzkvlhi9q1gg2g/AppleMobileDeviceSupport64.msi'
@@ -813,17 +815,130 @@ function Do-Make($rest) {
     }
 }
 
-# ---------------- server (status / kill only) ----------------
+# ---------------- server (status / kill / map) ----------------
+
+function Get-ConfiguredMapProvider {
+    if (-not (Test-Path $MAPPROVIDER)) { return 'auto' }
+    $value = ([IO.File]::ReadAllText($MAPPROVIDER)).Trim().ToLowerInvariant()
+    if (-not $value) { return 'auto' }
+    if ($value -notin @('auto', 'amap', 'photon')) {
+        throw "Unknown map service '$value'. Run: flc server map use auto"
+    }
+    return $value
+}
+
+function Test-AmapKey {
+    try {
+        $value = [IO.File]::ReadAllText($AMAPKEY).Trim()
+        return -not [string]::IsNullOrWhiteSpace($value)
+    }
+    catch { return $false }
+}
+
+function Get-EffectiveMapProvider([string]$configured) {
+    if ($configured -eq 'auto') {
+        if (Test-AmapKey) { return 'amap' }
+        return 'photon'
+    }
+    return $configured
+}
+
+function Write-MapTextFile($path, $value) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($path, $value, $utf8NoBom)
+}
+
+function Show-MapStatus {
+    try { $configured = Get-ConfiguredMapProvider }
+    catch { Write-Host ('ERROR: ' + $_.Exception.Message); exit 1 }
+    $effective = Get-EffectiveMapProvider $configured
+    $hasKey = Test-AmapKey
+    Write-Host 'Map search:'
+    Write-Host ('  Configured service : ' + $configured)
+    Write-Host ('  Effective service  : ' + $effective)
+    Write-Host ('  AMap API key       : ' + $(if ($hasKey) { 'saved locally (hidden)' } else { 'not set' }))
+    Write-Host ('  Key file           : ' + $AMAPKEY)
+    Write-Host ('  Provider file      : ' + $MAPPROVIDER)
+    Write-Host 'Change with: flc server map use auto|amap|photon'
+    Write-Host 'Set the key with: flc server map key'
+}
+
+function Set-MapProvider($provider) {
+    $provider = ([string]$provider).Trim().ToLowerInvariant()
+    if ($provider -notin @('auto', 'amap', 'photon')) {
+        Write-Host 'Usage: flc server map use auto|amap|photon'
+        exit 1
+    }
+    if ($provider -eq 'amap' -and -not (Test-AmapKey)) {
+        Write-Host 'AMap API key is not set. Run: flc server map key'
+        exit 1
+    }
+    if ($provider -eq 'auto') {
+        if (Test-Path $MAPPROVIDER) { Remove-Item -LiteralPath $MAPPROVIDER -Force }
+    }
+    else {
+        Write-MapTextFile $MAPPROVIDER $provider
+    }
+    $effective = Get-EffectiveMapProvider $provider
+    Write-Host ('Map service set to: ' + $provider + ' (effective: ' + $effective + ')')
+    Log ("server map use $provider")
+}
+
+function Set-AmapKey {
+    $secure = Read-Host 'Enter AMap API key (input hidden)' -AsSecureString
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try { $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    $key = ([string]$key).Trim()
+    if (-not $key) { Write-Host 'No key entered - nothing was changed.'; return }
+    if ($key -match '\s') { Write-Host 'The API key must not contain whitespace.'; exit 1 }
+    Write-MapTextFile $AMAPKEY $key
+    $configured = Get-ConfiguredMapProvider
+    $effective = Get-EffectiveMapProvider $configured
+    Write-Host ('AMap API key saved locally. Effective map service: ' + $effective)
+    Write-Host 'The key is not printed and is excluded from git and release packages.'
+    Log 'server map key saved'
+}
+
+function Clear-AmapKey {
+    if (Test-Path $AMAPKEY) { Remove-Item -LiteralPath $AMAPKEY -Force }
+    try { $configured = Get-ConfiguredMapProvider }
+    catch { $configured = 'auto' }
+    if ($configured -eq 'amap') { Write-MapTextFile $MAPPROVIDER 'photon' }
+    Write-Host 'AMap API key cleared.'
+    Show-MapStatus
+    Log 'server map key cleared'
+}
+
+function Do-ServerMap($mapArgs) {
+    $action = if ($mapArgs -and $mapArgs.Count -gt 0) { [string]$mapArgs[0] } else { '' }
+    $opts = @()
+    if ($mapArgs -and $mapArgs.Count -gt 1) { $opts = @($mapArgs[1..($mapArgs.Count-1)]) }
+    switch -Regex ($action) {
+        '^$|^(status|--status|-s)$' { Show-MapStatus }
+        '^(use|switch)$' {
+            if ($opts.Count -ne 1) { Write-Host 'Usage: flc server map use auto|amap|photon'; exit 1 }
+            Set-MapProvider $opts[0]
+        }
+        '^(key|api-key|apikey)$' {
+            if ($opts.Count -eq 1 -and $opts[0] -eq '--clear') { Clear-AmapKey }
+            elseif ($opts.Count -eq 0) { Set-AmapKey }
+            else { Write-Host 'Usage: flc server map key [--clear]'; exit 1 }
+        }
+        default { Write-Host 'Unknown server map action. Use: status|use auto|amap|photon|key [--clear]'; exit 1 }
+    }
+}
 
 function Do-Server($srvArgs) {
-    $action = $srvArgs[0]
+    $action = if ($srvArgs -and $srvArgs.Count -gt 0) { $srvArgs[0] } else { '' }
     $opts = @()
-    if ($srvArgs.Count -gt 1) { $opts = $srvArgs[1..($srvArgs.Count-1)] }
+    if ($srvArgs -and $srvArgs.Count -gt 1) { $opts = @($srvArgs[1..($srvArgs.Count-1)]) }
     $resetPair = ($opts | Where-Object { $_ -match '^(--pair|-p)$' }).Count -gt 0
     switch -Regex ($action) {
         '^(status|-s)$' { Show-Status }
         '^(kill|-k)$'   { Do-ServerKill $resetPair }
-        default { Write-Host 'Unknown server action. Use: flc server status|kill [--pair]'; exit 1 }
+        '^(map)$'       { Do-ServerMap $opts }
+        default { Write-Host 'Unknown server action. Use: flc server status|kill [--pair]|map'; exit 1 }
     }
 }
 
@@ -1264,14 +1379,14 @@ function Do-Set($rest) {
     }
     $setScript = Join-Path $ROOT 'flc_set.py'
 
-    # Optional hold interval: --keep <sec> / -k <sec>. Strip it before
+    # Optional hold interval: --keep <sec> / --k <sec> / -k <sec>. Strip it before
     # parsing coordinates so its value is never mistaken for a latitude/longitude.
     $interval = $null
     $clean = @()
     for ($i = 0; $i -lt $rest.Count; $i++) {
-        if ($rest[$i] -eq '--keep' -or $rest[$i] -eq '-k') {
+        if ($rest[$i] -eq '--keep' -or $rest[$i] -eq '--k' -or $rest[$i] -eq '-k') {
             if ($i + 1 -ge $rest.Count) {
-                Write-Host 'Missing value for --keep. Example: flc set 23.137106 113.331353 --keep 5'; exit 1
+                Write-Host 'Missing value for --keep. Example: flc set 23.137106 113.331353 --k 5'; exit 1
             }
             $interval = $rest[$i + 1]; $i++
         }
@@ -1286,6 +1401,66 @@ function Do-Set($rest) {
         }
         $intervalSec = [int][math]::Round($iv)
         if ($iv -lt 3) { Write-Host ("Warning: an interval below 3s adds no benefit and may cause message backlog on the tunnel (using {0}s)." -f $intervalSec) }
+    }
+
+    if ($rest.Count -gt 0 -and $rest[0] -eq 'map') {
+        $queryParts = @()
+        if ($rest.Count -gt 1) { $queryParts = $rest[1..($rest.Count-1)] }
+        $queryText = ($queryParts -join ' ').Trim()
+        if (-not $queryText) { $queryText = (Read-Host 'Enter a place name to search').Trim() }
+        if (-not $queryText) { Write-Host 'No place name given - nothing was set.'; return }
+        $queryParts = @($queryText)
+
+        Write-Host 'Searching with the configured map service...'
+        $geoOut = & $PY -u (Join-Path $ROOT 'flc_geocode.py') -- @queryParts
+        if ($LASTEXITCODE -ne 0) {
+            Log ('set map failed: ' + $queryText) 'ERROR'
+            exit 1
+        }
+        try {
+            $parsed = $geoOut | ConvertFrom-Json
+            if ($null -eq $parsed) { $results = @() } else { $results = @($parsed) }
+        }
+        catch {
+            Write-Host 'Could not read the search response.'
+            Log 'set map: invalid JSON' 'ERROR'
+            exit 1
+        }
+        if ($results.Count -eq 0) {
+            Write-Host ('No places found for: ' + $queryText)
+            return
+        }
+
+        Write-Host ''
+        Write-Host ('Results for: ' + $queryText)
+        for ($i = 0; $i -lt $results.Count; $i++) {
+            $r = $results[$i]
+            Write-Host ("  [{0}] {1}" -f ($i + 1), $r.display_name)
+            Write-Host ("       {0}, {1}  [{2}/{3}]" -f $r.lat, $r.lon, $r.class, $r.type)
+        }
+        Write-Host '  [0] Cancel'
+        $provider = [string]$results[0].provider
+        if ($provider -eq 'amap') {
+            Write-Host '  Data: AMap; GCJ-02 results converted to WGS-84.'
+        }
+        else {
+            Write-Host '  Data: OpenStreetMap contributors (ODbL), via Photon.'
+        }
+        $choice = (Read-Host 'Select a place by number').Trim()
+        if ($choice -match '^(0|q|quit|exit|cancel)$' -or [string]::IsNullOrWhiteSpace($choice)) {
+            Write-Host 'Cancelled.'
+            return
+        }
+        $index = 0
+        if (-not [int]::TryParse($choice, [ref]$index) -or $index -lt 1 -or $index -gt $results.Count) {
+            Write-Host 'Invalid selection.'
+            exit 1
+        }
+        $selected = $results[$index - 1]
+        $lat = [string]$selected.lat
+        $lng = [string]$selected.lon
+        $rest = @($lat, $lng)
+        Log ('set map selected: ' + $selected.display_name) 'INFO'
     }
 
     if ($rest.Count -gt 0 -and ($rest[0] -eq 'gpx' -or $rest[0] -eq '--gpx')) {
@@ -1422,6 +1597,10 @@ function Show-Help {
     Write-Host '  flc server status|-s           Show components, service, port and devices'
     Write-Host '  flc server kill|-k             Stop conflicting tunneld/location processes'
     Write-Host '  flc server kill|-k --pair|-p   Also clear pair records & restart AMDS (fixes error 183)'
+    Write-Host '  flc server map [status]        Show the selected map service and AMap key status'
+    Write-Host '  flc server map use auto|amap|photon  Select the place-search service'
+    Write-Host '  flc server map key             Save an AMap API key locally (hidden input)'
+    Write-Host '  flc server map key --clear     Remove the local AMap API key'
     Write-Host ''
     Write-Host '  flc drivers list|-l            List required drivers and whether they are present'
     Write-Host '  flc drivers status|-s          Show whether the drivers are installed'
@@ -1440,12 +1619,14 @@ function Show-Help {
     Write-Host '  flc set <lat> <lng>            Set and HOLD a location (two numbers, e.g. 23.137106 113.331353)'
     Write-Host '  flc set <lat> <lng> --keep <sec>  Custom hold/re-apply interval (1-3600s, default 15s)'
     Write-Host '  flc set                        Prompt for latitude and longitude one by one'
+    Write-Host '  flc set map <place>            Search the configured map service, pick a result, then set and HOLD it'
+    Write-Host '  flc set map                    Prompt for a place name, then pick a result'
     Write-Host '  flc set gpx <file>            Replay a route (.gpx, or .txt/.csv auto-converted), hold end'
     Write-Host '  flc set gpx <file> --keep <sec>  Replay a route and hold its end with a custom interval'
     Write-Host '  flc set gpx new               Build a route line by line (time + lat + lng), then replay'
     Write-Host '  flc set own|-o                 Clear simulation and restore the real location'
     Write-Host '  (  named form still works: flc set -Lat 23.137106 -Lng 113.331353 )'
-    Write-Host '  (  short form of --keep: -k <sec> )'
+    Write-Host '  (  hold interval forms: --keep <sec>, --k <sec>, -k <sec> )'
     Write-Host '  (  pick one device with --udid|-U <UDID> when several are connected )'
     Write-Host ''
     Write-Host '  flc help|-h                    Show this help'
@@ -1456,6 +1637,7 @@ function Show-Help {
     Write-Host '  flc drivers install     (administrator)'
     Write-Host '  flc devices connect     (then tap Trust on the iPhone)'
     Write-Host '  flc set 23.137106 113.331353'
+    Write-Host '  flc set map "Shanghai Bund"'
     Write-Host '  flc set gpx route.gpx'
     Write-Host '  flc set own'
     Write-Host ''

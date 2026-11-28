@@ -21,6 +21,7 @@ flc\
   flc.cmd                              Launcher (run this / the "flc" command)
   flc-main.ps1                          All program logic (engine, launched by flc.cmd)
   flc_set.py                            Persistent location holder (keepalive + auto-reconnect)
+  flc_geocode.py                        Place search via AMap / Photon
   flc_route.py                          Build GPX routes from text/CSV or line by line
   flc_ddi.py                            Offline Developer Disk Image (DDI) management
   requirements.txt                      Exact pinned Python packages (for building)
@@ -32,8 +33,10 @@ flc\
     dist\                               Build materials (only after "flc configure")
       python-3.12.10.nupkg              Official NuGet python package
       wheels\                           All pinned wheels (offline install cache)
-  data\                                 Generated routes & data (created automatically)
+  data\                                 Generated routes & local settings (created automatically)
     example-route.gpx / .txt            Bundled samples for the route replay
+    amap-key.txt                        Local AMap API key (gitignored; never printed)
+    map-provider.txt                    Selected search provider (gitignored)
   logs\                                 Log files (created automatically)
   README.md
   README-CN.md
@@ -171,6 +174,10 @@ works by running `flc.cmd` directly even if it is not on the PATH.
 | `flc server status` | `-s` | Show portable Python, pymobiledevice3 version, the Apple service, the tunneld port, the offline driver/DDI and connected devices. |
 | `flc server kill` | `-k` | Stop conflicting background processes (anything holding tunneld port 49151, and stray `pymobiledevice3 tunneld` / `simulate-location` processes). Administrator. |
 | `flc server kill --pair` | `-p` | In addition to stopping processes, clear stale pair records and restart the Apple Mobile Device Service, to fix usbmux error **183** (a conflicting old pair record) while pairing / installing the DDI. Administrator; afterwards replug the phone, tap "Trust" on the iPhone, and run `flc ddi install`. |
+| `flc server map` / `flc server map status` | — | Show the configured map service, the effective service, and whether an AMap API key is saved. The key itself is never printed. |
+| `flc server map use auto\|amap\|photon` | — | Select the place-search service. `auto` uses AMap when a local key exists, otherwise Photon. |
+| `flc server map key` | — | Prompt for an AMap Web Service API key with hidden input and save it to `data\amap-key.txt`. |
+| `flc server map key --clear` | — | Delete the local AMap key. If AMap was explicitly selected, the provider is switched to Photon. |
 
 ### drivers — the iPhone USB driver
 
@@ -217,8 +224,11 @@ after that the DDI persists on the phone and every later run is fully offline.
 | Command | Meaning |
 |---|---|
 | `flc set <lat> <lng>` | Set and **hold** a location using two plain numbers (latitude then longitude). Example: `flc set 23.137106 113.331353` |
-| `flc set <lat> <lng> --keep <sec>` | Set and hold with a custom **re-apply interval** (1–3600 s, default 15 s). Short form: `-k`. Example: `flc set 23.137106 113.331353 --keep 5` |
+| `flc set <lat> <lng> --keep <sec>` | Set and hold with a custom **re-apply interval** (1–3600 s, default 15 s). Also accepts `--k <sec>` and `-k <sec>`. Example: `flc set 23.137106 113.331353 --k 5` |
 | `flc set` | No coordinates given — you are prompted to type latitude and longitude one by one (example shown: `23.137106 113.331353`). |
+| `flc set map <place>` | Search with the configured map service (AMap or Photon), choose a numbered result, then set and **hold** it. Example: `flc set map "上海外滩"` |
+| `flc set map <place> --k <sec>` | Search, choose a result, then hold it with a custom interval. `--keep` and `-k` are equivalent. |
+| `flc set map` | Prompt for the place name, then show the same numbered search results. |
 | `flc set -Lat <lat> -Lng <lng>` | The named form still works, equivalent to the plain two-number form. |
 | `flc set gpx <file>` | Replay a route (`.gpx`, or a `.txt`/`.csv` auto-converted to GPX), then hold the last point. See [GPX replay](#gpx-replay). |
 | `flc set gpx <file> --keep <sec>` | Replay a route and hold its end point with a custom interval (default 15 s, short form `-k`). |
@@ -232,10 +242,47 @@ Coordinates are decimal **latitude then longitude**. Negative numbers are fine
 `flc set 40.690008 -74.045843`.
 
 > **Coordinate system note:** the phone location service uses **WGS-84**.
-> Coordinates copied from Chinese maps (Gaode/AMap, Tencent, Baidu) are GCJ-02 or
-> BD-09 and can be off by a few hundred metres in mainland China. For exact
-> results in China, convert the map coordinate to WGS-84 first. Outside mainland
-> China (and for most testing) the two agree closely enough.
+> `flc set map` automatically converts AMap's GCJ-02 results to WGS-84 before
+> setting the location. Coordinates copied manually from Chinese maps (AMap,
+> Tencent, Baidu) are still GCJ-02 or BD-09 and can be off by a few hundred metres
+> in mainland China; convert those separately. Outside mainland China (and for
+> most testing) the systems agree closely enough.
+
+### Search by place name
+
+If you do not know the coordinates, search first and confirm one of the results:
+
+```bat
+flc set map "上海外滩"
+flc set map "金铂天地" --k 5
+```
+
+The command uses the service selected with `flc server map`:
+
+- **AMap** is the default when `data\amap-key.txt` exists. It is generally better
+  for mainland-China POIs. Save or replace the key with `flc server map key`;
+  the key is entered with hidden input, stored only in the local `data` folder,
+  excluded from git and release packages, and never printed. AMap results are
+  converted from GCJ-02 to WGS-84 automatically.
+- **Photon** is the keyless fallback. It uses OpenStreetMap data and sends the
+  query to `photon.komoot.io`.
+
+Switch explicitly when needed:
+
+```bat
+flc server map status
+flc server map use amap
+flc server map use photon
+flc server map use auto
+```
+
+The command prints up to five places and waits for a number. Enter `1`–`5` to set
+and hold that location, or `0` to cancel. The hold interval can be combined with
+the search using `--k`, `-k`, or `--keep`. Results are cached for seven days under
+`data\geocode-cache`, and requests are spaced at least 1.1 seconds apart.
+
+> **Privacy:** place-name queries are sent to the selected map provider. The AMap
+> key is sent only to AMap's Web Service API. Do not publish `data\amap-key.txt`.
 
 ---
 
@@ -433,6 +480,9 @@ not affect the iPhone.
 - Simulating a location is a developer feature for testing, development, and
   personal use. Use it lawfully and in line with the rules of any app you use.
 - A fake location is reported by the phone to apps and is not a real GPS change.
+- Place search uses AMap when selected, or [Photon](https://photon.komoot.io/)
+  with OpenStreetMap data as the keyless fallback. Photon map data ©
+  OpenStreetMap contributors, available under the ODbL.
 - Official download sources used by `flc configure`: the Python NuGet package
   (`nuget.org/packages/python`), Python wheels from PyPI (with a Tsinghua mirror
   fallback), the Apple Mobile Device Support `.msi` from `swcdn.apple.com`

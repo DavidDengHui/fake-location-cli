@@ -19,6 +19,7 @@ flc\
   flc.cmd                              启动器（运行它 / 即“flc”命令）
   flc-main.ps1                          全部程序逻辑（引擎，由 flc.cmd 调用）
   flc_set.py                            位置保持脚本（保活 + 自动重连）
+  flc_geocode.py                        通过高德 / Photon 搜索地点
   flc_route.py                          从文本/CSV 或逐行输入生成 GPX 路线
   flc_ddi.py                            离线开发者镜像（DDI）管理
   requirements.txt                      精确定版的 Python 依赖（构建时使用）
@@ -30,8 +31,10 @@ flc\
     dist\                               构建材料（仅在执行“flc configure”后出现）
       python-3.12.10.nupkg              官方 NuGet Python 包
       wheels\                           全部定版 wheel（离线安装缓存）
-  data\                                 生成的路线与数据（自动创建）
+  data\                                 生成的路线与本地配置（自动创建）
     example-route.gpx / .txt            内置示例路线
+    amap-key.txt                        本地高德 API Key（已被 git 忽略，不打印）
+    map-provider.txt                    选定的搜索服务（已被 git 忽略）
   logs\                                 日志文件（自动创建）
   README.md
   README-CN.md
@@ -159,6 +162,10 @@ flc make update github   # 或从 GitHub 更新（本机需可访问 GitHub）
 | `flc server status` | `-s` | 查看便携 Python、pymobiledevice3 版本、Apple 服务、tunneld 端口、离线驱动/DDI 与已连接设备。 |
 | `flc server kill` | `-k` | 结束冲突的后台进程（占用 tunneld 端口 49151 的进程，以及残留的 `pymobiledevice3 tunneld` / `simulate-location` 进程）。需要管理员。 |
 | `flc server kill --pair` | `-p` | 在结束进程之外，额外清空旧配对记录并重启 Apple Mobile Device Service，用于修复配对 / 安装 DDI 时报 usbmux 错误 **183**（旧配对记录冲突）。需要管理员；执行后请重插手机、在 iPhone 上重新点「信任」，再运行 `flc ddi install`。 |
+| `flc server map` / `flc server map status` | — | 查看配置的地图服务、实际生效的服务，以及是否已保存高德 API Key。Key 本身不会打印。 |
+| `flc server map use auto\|amap\|photon` | — | 选择地点搜索服务。`auto` 表示有本地 Key 时用高德，否则用 Photon。 |
+| `flc server map key` | — | 隐藏输入高德 Web 服务 API Key，并保存到 `data\amap-key.txt`。 |
+| `flc server map key --clear` | — | 删除本地高德 Key；若此前显式选择高德，则自动切换到 Photon。 |
 
 ### drivers — iPhone USB 驱动
 
@@ -203,8 +210,11 @@ iOS 17+ 的定位服务要求设备上存在开发者镜像（DDI）。镜像本
 | 命令 | 含义 |
 |---|---|
 | `flc set <纬度> <经度>` | 用两个纯数字设置并**保持**位置（纬度在前、经度在后）。示例：`flc set 23.137106 113.331353` |
-| `flc set <纬度> <经度> --keep <秒>` | 自定义**保活间隔**（1–3600 秒，默认 15 秒）。短选项：`-k`。示例：`flc set 23.137106 113.331353 --keep 5` |
+| `flc set <纬度> <经度> --keep <秒>` | 自定义**保活间隔**（1–3600 秒，默认 15 秒）。也接受 `--k <秒>` 和 `-k <秒>`。示例：`flc set 23.137106 113.331353 --k 5` |
 | `flc set` | 不写坐标——会引导你逐个输入纬度和经度（给出示例：`23.137106 113.331353`）。 |
+| `flc set map <地点>` | 使用配置的地图服务（高德或 Photon）搜索，按编号选择结果后设置并**保持**位置。示例：`flc set map "上海外滩"` |
+| `flc set map <地点> --k <秒>` | 搜索并选择结果后，用自定义间隔保持位置。`--keep` 与 `-k` 等价。 |
+| `flc set map` | 先提示输入地点，再显示同样的编号搜索结果。 |
 | `flc set -Lat <纬度> -Lng <经度>` | 命名参数形式，等价于两个纯数字形式。 |
 | `flc set gpx <文件>` | 回放路线（`.gpx`，或自动转换的 `.txt`/`.csv`），结束后保持最后一个点。见 [GPX 回放](#gpx-回放)。 |
 | `flc set gpx <文件> --keep <秒>` | 回放路线，并用自定义间隔保持终点（默认 15 秒，短选项 `-k`）。 |
@@ -216,9 +226,44 @@ iOS 17+ 的定位服务要求设备上存在开发者镜像（DDI）。镜像本
 坐标为十进制**纬度在前、经度在后**。负数也可以（工具会自动加 `--` 分隔符），
 例如纽约：`flc set 40.690008 -74.045843`。
 
-> **坐标系说明：**手机定位服务使用 **WGS-84**。从国内地图（高德、腾讯、百度）复制
-> 的坐标是 GCJ-02 或 BD-09，在中国大陆可能偏差几百米。在国内要精确定位，请先把
-> 地图坐标转换为 WGS-84。在中国大陆以外（以及多数测试场景）两者足够接近。
+> **坐标系说明：**手机定位服务使用 **WGS-84**。`flc set map` 会自动把高德返回的
+> GCJ-02 坐标转换为 WGS-84 后再设置位置。若你从国内地图（高德、腾讯、百度）
+> 手动复制坐标，得到的仍是 GCJ-02 或 BD-09，在中国大陆可能偏差几百米，需要
+> 自行转换。在中国大陆以外（以及多数测试场景）两者足够接近。
+
+### 按地点名称搜索
+
+不知道坐标时，可以先搜索，再从结果中确认：
+
+```bat
+flc set map "上海外滩"
+flc set map "金铂天地" --k 5
+```
+
+命令使用 `flc server map` 所选的服务：
+
+- 本地存在 `data\amap-key.txt` 时，默认使用**高德**，更适合搜索中国大陆商业
+  地点。用 `flc server map key` 保存或更换 Key；输入时不会显示内容，Key 只保存在
+  本地 `data` 目录，已被 git 和发布包排除，也不会打印。高德结果会自动从 GCJ-02
+  转换为 WGS-84。
+- 没有 Key 时使用 **Photon** 回退。它基于 OpenStreetMap 数据，查询内容会发送到
+  `photon.komoot.io`。
+
+需要时可以显式切换：
+
+```bat
+flc server map status
+flc server map use amap
+flc server map use photon
+flc server map use auto
+```
+
+命令会列出最多 5 个地点并等待编号。输入 `1`–`5` 设置并保持该位置，输入 `0`
+取消。搜索时可以叠加 `--k`、`-k` 或 `--keep` 控制保活间隔。结果在
+`data\geocode-cache` 缓存 7 天，请求之间至少间隔 1.1 秒。
+
+> **隐私说明：**地点查询会发送给所选地图服务商。高德 Key 只发送到高德 Web
+> 服务 API。请不要公开 `data\amap-key.txt`。
 
 ---
 
@@ -383,6 +428,9 @@ point 4>
 - 模拟定位是面向测试、开发和个人使用的开发者功能。请合法使用，并遵守你所用 App 的
   规则。
 - 虚拟位置由手机上报给 App，并非真正改变 GPS。
+- 地点搜索可选高德，或使用无需 Key 的 [Photon](https://photon.komoot.io/)，
+  后者数据来自 OpenStreetMap。Photon 地图数据 © OpenStreetMap contributors，
+  遵循 ODbL 许可。
 - `flc configure` 使用的官方下载来源：Python NuGet 包（`nuget.org/packages/python`）、
   来自 PyPI 的 Python wheel（失败时回退清华镜像）、来自 `swcdn.apple.com` 的 Apple
   Mobile Device Support `.msi`（校验 SHA-256），以及来自

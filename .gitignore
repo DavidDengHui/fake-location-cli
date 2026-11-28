@@ -6,6 +6,12 @@ logs/
 __pycache__/
 *.pyc
 
+# Local place-search cache, provider selection, and secrets
+data/geocode-cache/
+data/.geocode-last-request
+data/amap-key.txt
+data/map-provider.txt
+
 # Packaged release zips
 *.zip
 
