@@ -92,7 +92,7 @@ async def cmd_install(udid=None):
         rsd = await userspace_tunnel.establish_userspace_rsd(serial=udid)
     except Exception as ex:
         print(f"[flc] Could not reach the iPhone: {type(ex).__name__}: {ex}")
-        print("[flc] Connect it (USB or Wi-Fi), unlock and trust it, then run: flc ddi install")
+        print("[flc] Connect it via USB, unlock and trust it, then run: flc ddi install")
         return 1
     try:
         info = await CryptexdService(rsd).auto_install_ddi()

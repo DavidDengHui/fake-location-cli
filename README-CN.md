@@ -48,10 +48,9 @@ flc\
 
 - Windows 10 / 11（64 位）。
 - **iOS 17 或更新**的 iPhone（已在 iOS 17–27 测试）。
-- USB 数据线（首次配对时使用）。配好之后，同一台 iPhone 也可以**走 Wi-Fi、不用数据线**
-  （`flc devices wifi`）。
+- USB 数据线。所有命令都通过 USB 连接 iPhone；本版本不支持无线连接。
 - 仅以下操作需要管理员权限：安装驱动、启动/停止 Apple 服务。修改定位本身**不需要**
-  管理员权限（USB 与 Wi-Fi 均如此）。
+  管理员权限。
 
 ---
 
@@ -99,30 +98,7 @@ flc\
    ```
    如果未按 Ctrl+C 直接关闭窗口且虚拟位置仍在，运行一次 `flc set own` 即可。
 
-### B) 无线使用——不用数据线
-
-iPhone 用 USB 完成一次信任（上面的第 1–3 步）之后，数据线就是可选的了：
-
-1. iPhone 仍插着数据线并保持解锁，然后运行：
-   ```
-   flc devices wifi
-   ```
-   它会打开 iPhone 的 Wi-Fi 开关（就是 iTunes/Finder 里那个开关）。每台 iPhone 与这台
-   电脑之间只需做一次；`flc devices wifi off` 可以关掉，回到只用数据线。
-2. 拔掉数据线。让 iPhone 保持**解锁**状态，与电脑在**同一个 Wi-Fi 网络**下，并且打开
-   Wi-Fi（与蓝牙）。`flc devices list` 会把它显示为 `Wi-Fi` 设备，`flc server status`
-   会告诉你发现设备所依赖的 Bonjour/mDNS 服务是否在运行。
-3. 直接设置位置即可——没有 iPhone 插在 USB 上时，会自动用无线那台：
-   ```
-   flc set 23.137106 113.331353
-   ```
-   如果同时有 USB 和无线两台，加 `--wifi` 指定无线那台。位置保持、Ctrl+C、GPX 回放和
-   `--keep` 的行为与 USB 完全一致。网络里有多台 iPhone 时，用 `--udid <UDID>` 指定一台
-   （`flc devices list` 会列出 UDID）。
-
-如果 iPhone 始终不出现，请看[第 6 节常见问题](#6-常见问题)里的无线部分。
-
-### C) 仅从源码开始（GitHub / 源码包）
+### B) 仅从源码开始（GitHub / 源码包）
 
 纯源码文件夹没有 `assets\`，需先构建运行时。在能联网的电脑上：
 
@@ -180,7 +156,7 @@ flc make update github   # 或从 GitHub 更新（本机需可访问 GitHub）
 
 | 命令 | 别名 | 含义 |
 |---|---|---|
-| `flc server status` | `-s` | 查看便携 Python、pymobiledevice3 版本、Apple 服务、tunneld 端口、离线驱动/DDI、已连接设备，以及当前有几台 iPhone 通过 Wi-Fi 可见。 |
+| `flc server status` | `-s` | 查看便携 Python、pymobiledevice3 版本、Apple 服务、tunneld 端口、离线驱动/DDI 与已连接设备。 |
 | `flc server kill` | `-k` | 结束冲突的后台进程（占用 tunneld 端口 49151 的进程，以及残留的 `pymobiledevice3 tunneld` / `simulate-location` 进程）。需要管理员。 |
 | `flc server kill --pair` | `-p` | 在结束进程之外，额外清空旧配对记录并重启 Apple Mobile Device Service，用于修复配对 / 安装 DDI 时报 usbmux 错误 **183**（旧配对记录冲突）。需要管理员；执行后请重插手机、在 iPhone 上重新点「信任」，再运行 `flc ddi install`。 |
 
@@ -193,27 +169,19 @@ flc make update github   # 或从 GitHub 更新（本机需可访问 GitHub）
 | `flc drivers install` | `-i` | 静默安装驱动（有离线 `.msi` 则用之，否则先下载）。需要管理员。 |
 | `flc drivers uninstall` | `-u` | 卸载 Apple Mobile Device Support（Apple Mobile Device Service + USB Driver）。加 `--clear` 同时清空 Lockdown 下**全部**配对 plist（含 SystemConfiguration）。需要管理员。 |
 
-### devices — iPhone（USB 与 Wi-Fi）
+### devices — 通过 USB 连接的 iPhone
 
-关于 iPhone 的一切都在这里，有线和无线都一样。
+关于 iPhone 的一切都在这里。
 
 | 命令 | 别名 | 含义 |
 |---|---|---|
-| `flc devices list` | `-l` | 列出 iPhone 的名称、型号、iOS、UDID 以及接入方式（USB / Wi-Fi）。 |
+| `flc devices list` | `-l` | 列出通过 USB 连接的 iPhone 的名称、型号、iOS 与 UDID。 |
 | `flc devices connect` | `-c` | 启动 Apple 服务并发起配对请求（在 iPhone 上点信任）。需要管理员。 |
-| `flc devices wifi [on\|off]` | `-w` | 打开/关闭 iPhone 的 Wi-Fi 使用（仅一次，此时需插着数据线）。打开后就可以不插线；`off` 回到只用数据线。 |
-| `flc devices browse` | `-b` | 用 Bonjour 搜索局域网里的 iPhone——在它还没出现在 `flc devices list` 时很有用。 |
-| `flc devices pair [名称]` | `-p` | 通过 Wi‑Fi 配对 iPhone（RemotePairing，由**手机**广播）。需要开启开发者模式。**iOS 27+ 已不再广播**，列表会一直为空，请改用下面的 `pair-host`。 |
-| `flc devices pair-host` | `-ph` | **iOS 27+ 无线配对**：改为**电脑**广播自己为可配对主机，由 iPhone 主动发起。手机上打开 设置 → 开发者 → Paired Macs，在「其他设备」下点这台电脑并选配对，再输入电脑上显示的 6 位验证码。 |
 | `flc devices disconnect` | `-d` | 停止 Apple 服务，释放所有 iPhone 连接。需要管理员。 |
 | `flc devices reconnect` | `-r` | 重启 Apple 服务并重新列出设备（出问题时很有用）。需要管理员。 |
 
-走 Wi-Fi 时建立的是与 USB 相同的用户态隧道——同样**不需要管理员权限**，也不需要后台
-tunneld。无线使用的前提：这台 iPhone 已在这台电脑上用 USB 信任过至少一次，手机**已解锁**，
-且与电脑在**同一个 Wi-Fi 网络**；此外还需要 **Bonjour 服务（Apple 的 mDNS 响应器）**处于
-运行状态。Bonjour 是**独立于** Apple Mobile Device Support 的另一个 Apple 安装包，但 flc 会
-一并处理：`flc configure` 负责下载，`flc drivers install` 负责安装并启动。状态可用
-`flc drivers list` / `flc server status` 查看，也可单独用 `flc drivers wifi` 启动。
+`flc set` 使用的用户态隧道通过 USB 建立，**不需要管理员权限**，也不需要后台
+tunneld。
 
 ### ddi — 离线开发者镜像
 
@@ -225,7 +193,7 @@ iOS 17+ 的定位服务要求设备上存在开发者镜像（DDI）。镜像本
 |---|---|---|
 | `flc ddi status` | `-s` | 查看内置与缓存的 DDI build 号，以及已连接 iPhone 是否已安装。 |
 | `flc ddi sync` | — | 把内置离线 DDI 复制到本地缓存（首次 `set` 时也会自动执行）。 |
-| `flc ddi install [UDID]` | `-i` | 对已连接 iPhone 个性化并安装 DDI（通常首次 `set` 时自动完成）。给出 UDID 可指定设备，例如指定无线那台。 |
+| `flc ddi install [UDID]` | `-i` | 对已连接 iPhone 个性化并安装 DDI（通常首次 `set` 时自动完成）。给出 UDID 可在连接多台设备时指定一台。 |
 
 唯一无法预先内置的联网步骤，是对**每台 iPhone** 首次安装时苹果一次性的个性化签名
 （仅几 KB）；之后 DDI 会保留在手机上，后续运行完全离线。
@@ -242,8 +210,7 @@ iOS 17+ 的定位服务要求设备上存在开发者镜像（DDI）。镜像本
 | `flc set gpx <文件> --keep <秒>` | 回放路线，并用自定义间隔保持终点（默认 15 秒，短选项 `-k`）。 |
 | `flc set gpx new` | **逐行**输入（时间 + 纬度 + 经度）生成路线并回放。见 [生成路线](#生成路线)。 |
 | `flc set own` 或 `flc set -o` | 清除模拟，恢复真实位置。 |
-| `flc set <纬度> <经度> --wifi` | 同上，但走 **Wi-Fi** 而不是 USB（短选项 `-w`）。上面各种 `set` 形式都可以加。 |
-| `flc set <纬度> <经度> --udid <UDID>` | 指定某台设备（USB 或 Wi-Fi 均可）。短选项 `-U`；UDID 由 `flc devices list` 列出。 |
+| `flc set <纬度> <经度> --udid <UDID>` | 在连接多台 iPhone 时指定一台。短选项 `-U`；UDID 由 `flc devices list` 列出。 |
 | `flc help` / `flc -h` | 显示帮助。 |
 
 坐标为十进制**纬度在前、经度在后**。负数也可以（工具会自动加 `--` 分隔符），
@@ -263,13 +230,9 @@ Python 网络栈，**不需要管理员、也不需要后台 tunneld**。保持�
 
 - 它在同一连接上**默认每 15 秒**重新下发一次位置（可用 `flc set ... --keep <秒>`
   改为 1–3600 秒内的任意间隔，短选项 `-k`），让手机持续报告虚拟位置，而不是漂回真实 GPS。
-- 如果 USB/网络隧道断开，它会**自动重建隧道**并继续保持。
+- 如果 USB 隧道断开，它会**自动重建隧道**并继续保持。
 - 按 **Ctrl+C**（或终止）时，它会新建一条连接并发送**清除**指令，手机随即恢复真实
   位置。
-
-走 Wi-Fi 时（`flc set ... --wifi`）机制完全一样：无线隧道断开（手机锁屏、离开 Wi-Fi、
-网络抖动）时，flc 会重建隧道并继续维持。让手机保持解锁并在同一网络下，连接就会一直
-保持。
 
 运行窗口会打印类似内容：
 
@@ -385,24 +348,12 @@ point 4>
   [GPX 回放](#gpx-回放)。用内置的 `data\example-route.gpx` 可验证该功能。
 - **端口 49151 已被占用** —— 已有 tunneld 在运行，执行 `flc server kill`。
 - **配对 / DDI 安装报 usbmux 错误 183** —— 电脑上的旧配对记录冲突或损坏。以管理员运行 `flc server kill --pair`（短选项 `-p`），随后重插手机、在 iPhone 上重新点「信任」，再运行 `flc ddi install`。
-- **`flc devices list` 里没有无线设备 / `flc set --wifi` 提示看不到 iPhone** —— 这台
-  iPhone 必须已在这台电脑上用 USB 信任过至少一次、处于解锁状态，并与电脑在同一个 Wi-Fi
-  网络（同一网段）下。插着数据线时运行一次 `flc devices wifi`。
-  最常见的原因是 **Bonjour 服务（Apple 的 mDNS 响应器）没有在运行** —— 它默认是「手动」
-  启动，停着的时候所有无线发现都会静默返回空，什么都不报错。`flc devices list` 会直接打印
-  `mDNS/Bonjour : ...` 一行告诉你当前状态；`flc devices wifi` 会自动把它启动起来（需同意
-  一次 UAC 提权），也可以直接以管理员运行 `flc drivers wifi`。
-  若状态显示 NOT FOUND，说明系统里还没有 Bonjour，运行 `flc drivers install` 即可安装
-  （它是独立的 Apple MSI，不随 Apple Mobile Device Support 一起装）。
-  `flc devices browse` 能显示此刻 Bonjour 看到的东西，`flc devices reconnect` 可刷新 Apple
-  服务。
-- **手机锁屏后无线连接断开** —— 正常现象：iOS 在锁屏/休眠时会挂起 Wi-Fi 同步。解锁手机，
-  flc 会自动重建隧道并继续维持。
+- **`flc devices list` 里什么都没有** —— 用 USB 连接 iPhone、解锁并点「信任」；
+  再运行 `flc devices reconnect` 刷新 Apple 服务。
+- **`flc set ... --wifi`/`-w` 提示无线模式已移除** —— 本版本仅支持 USB，
+  去掉该参数并保持数据线连接即可。
 - **总是连到另一台 iPhone** —— 用 `--udid <UDID>` 明确指定设备
   （UDID 由 `flc devices list` 列出）。
-- **`flc devices pair` 搜不到设备** —— 打开 iPhone 的开发者模式
-  （设置 → 隐私与安全性 → 开发者模式），并让它和电脑在同一个 Wi-Fi 下。常规路径其实
-  不需要任何配对码：用 USB 配对一次，然后 `flc devices wifi`。
 - **提示「Coordinates out of range」** —— 纬度必须在 -90 到 90 之间，经度在 -180 到 180
   之间（十进制度，纬度在前）。超出范围会被拒绝；读不出真实数值的输入也会被拒绝，空输入
   不会被当成 0,0。GPX 文件同样会逐点校验，回放前就报错。

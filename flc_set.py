@@ -19,9 +19,8 @@ Usage:
 The --keep (or -k) flag overrides the default 15-second re-apply interval
 (allowed range 1-3600 seconds).
 
-Wireless (no cable): pass --wifi (or -w) to use the iPhone that usbmux currently
-exposes over Wi-Fi, or --udid <UDID> (or -U) to target one specific device. Both
-work for USB too; the userspace tunnel is built the same way either way.
+All connections go over USB. Use --udid <UDID> (or -U) to target one specific
+device when several iPhones are connected.
 """
 import asyncio
 import math
@@ -149,35 +148,15 @@ def gpx_last_point(path):
     return points[-1] if points else None
 
 
-def pick_network_udid():
-    """Return the UDID of an iPhone usbmux currently exposes over Wi-Fi, or None."""
-    try:
-        import asyncio
-
-        from pymobiledevice3.usbmux import list_devices
-
-        async def _pick():
-            for dev in await list_devices():
-                if dev.is_network:
-                    return dev.serial
-            return None
-
-        return asyncio.run(_pick())
-    except Exception as ex:
-        print(f"[flc] Could not list Wi-Fi devices: {type(ex).__name__}: {ex}")
-        return None
-
-
 def parse_args(argv):
-    """Return (mode, target, udid, interval, wifi). mode is 'point' (target=(lat,lng)) or 'gpx' (target=path).
+    """Return (mode, target, udid, interval). mode is 'point' (target=(lat,lng)) or 'gpx' (target=path).
 
     interval (seconds) comes from --keep/-k; None means use the default.
-    --wifi/-w selects the device visible over Wi-Fi; --udid/-U targets one device.
+    --udid/-U targets one specific device.
     """
     argv = list(argv)
     interval = None
     udid = None
-    wifi = False
     clean = []
     i = 0
     while i < len(argv):
@@ -198,8 +177,8 @@ def parse_args(argv):
             udid = argv[i + 1]
             i += 2
         elif argv[i] in ('--wifi', '-w'):
-            wifi = True
-            i += 1
+            print("Wireless mode was removed from this version. Connect the iPhone via USB.")
+            return None
         else:
             clean.append(argv[i])
             i += 1
@@ -223,7 +202,7 @@ def parse_args(argv):
         path = argv[2]
         if len(argv) > 3 and argv[3]:
             udid = argv[3]
-        return ("gpx", path, udid, interval, wifi)
+        return ("gpx", path, udid, interval)
     if first in ("point", "--point"):
         if len(argv) < 4:
             print("Point mode requires latitude and longitude.")
@@ -235,7 +214,7 @@ def parse_args(argv):
             return None
         if len(argv) > 4 and argv[4]:
             udid = argv[4]
-        return ("point", (lat, lng), udid, interval, wifi)
+        return ("point", (lat, lng), udid, interval)
     # bare coordinates: <lat> <lng>
     if len(argv) < 3:
         print("Please provide both latitude and longitude.")
@@ -248,7 +227,7 @@ def parse_args(argv):
         return None
     if len(argv) > 3 and argv[3]:
         udid = argv[3]
-    return ("point", (lat, lng), udid, interval, wifi)
+    return ("point", (lat, lng), udid, interval)
 
 
 async def hold_point(lat, lng, udid, stop_event, interval):
@@ -325,7 +304,7 @@ async def restore_real_location(udid):
         return False
 
 
-async def run(mode, target, udid, interval, wifi=False):
+async def run(mode, target, udid, interval):
     loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()
 
@@ -356,10 +335,7 @@ async def run(mode, target, udid, interval, wifi=False):
             if stop_event.is_set():
                 break
             print(f"[flc] {stamp()}  tunnel lost: {ex}")
-            if wifi:
-                print("[flc] keep the iPhone unlocked, on the same Wi-Fi network, screen on - then it reconnects")
-            else:
-                print("[flc] make sure the iPhone is connected and unlocked")
+            print("[flc] make sure the iPhone is connected via USB and unlocked")
             print(f"[flc] reconnecting in {int(RECONNECT_DELAY)}s...")
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=RECONNECT_DELAY)
@@ -374,18 +350,11 @@ def main():
     parsed = parse_args(sys.argv)
     if parsed is None:
         return 2
-    mode, target, udid, interval, wifi = parsed
+    mode, target, udid, interval = parsed
     if interval is None:
         interval = KEEPALIVE
-    if wifi and not udid:
-        udid = pick_network_udid()
-        if not udid:
-            print("[flc] No iPhone is visible over Wi-Fi right now.")
-            print("[flc] Enable it once with the iPhone on USB:  flc wifi on")
-            print("[flc] (iPhone unlocked, Wi-Fi on, same network as this PC; check with: flc wifi list)")
-            return 2
     if udid:
-        print(f"[flc] Target device   : {udid}{'  (Wi-Fi)' if wifi else ''}")
+        print(f"[flc] Target device   : {udid}")
     sync_local_ddi()
     if mode == "point":
         lat, lng = target
@@ -404,7 +373,7 @@ def main():
         if gpx_points(target) is None:
             return 2
     try:
-        asyncio.run(run(mode, target, udid, interval, wifi))
+        asyncio.run(run(mode, target, udid, interval))
     except KeyboardInterrupt:
         pass
     return 0

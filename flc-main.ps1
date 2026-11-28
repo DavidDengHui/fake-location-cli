@@ -25,10 +25,8 @@
 #   flc make install [--prefix=PATH]   copy (optional) + add to user PATH
 #   flc make uninstall                 remove from PATH (+ optionally delete)
 #
-# Wireless: after the iPhone is trusted over USB once, "flc devices wifi" enables
-# syncing on the device. Apple Mobile Device Service then keeps announcing it over
-# Bonjour, so it appears in "usbmux list" as ConnectionType "Network" and every
-# command can reach it without a cable ("flc set <lat> <lng> --wifi").
+# All commands talk to the iPhone over USB through Apple Mobile Device Service.
+# There is no wireless support in this version.
 
 # Parse the raw command line passed by flc.cmd via FLC_ARGS.
 $CliArgs = @()
@@ -64,7 +62,6 @@ $PYDIR       = Join-Path $ASSETS 'python'
 $PY          = Join-Path $PYDIR 'python.exe'
 $DRIVERDIR   = Join-Path $ASSETS 'drivers'
 $DRIVERMSI   = Join-Path $DRIVERDIR 'AppleMobileDeviceSupport64.msi'
-$BONJOURMSI  = Join-Path $DRIVERDIR 'Bonjour64.msi'
 $DDIDIR      = Join-Path $ASSETS 'ddi'
 $DATADIR     = Join-Path $ROOT 'data'
 $LOGDIR      = Join-Path $ROOT 'logs'
@@ -76,13 +73,6 @@ $AMDS_SERVICE = 'Apple Mobile Device Service'
 $DRIVER_URL   = 'https://swcdn.apple.com/content/downloads/20/49/047-76422/qcw2a7028lr8yp4rdkrfyzkvlhi9q1gg2g/AppleMobileDeviceSupport64.msi'
 $DRIVER_SHA   = 'b60533fb54e7bd81ffc52d99678a9cce04e58cb54a76281bd7b1309f20d360e9'
 $TUNNELD_PORT = 49151
-
-# Bonjour is a SEPARATE Apple MSI - it is not part of Apple Mobile Device
-# Support. Without it an iPhone is never discovered over Wi-Fi. Same official
-# Apple CDN (swcdn.apple.com); hash taken from the Apple.Bonjour 3.1.0.1 manifest.
-$BONJOUR_SERVICE = 'Bonjour Service'
-$BONJOUR_URL = 'https://swcdn.apple.com/content/downloads/52/06/071-03198/djcqm50b49h4o03eetqwowrdpf4o9sx71z/Bonjour64.msi'
-$BONJOUR_SHA = '46E31E284DA64D6C2D366352B8A8ABCF7DB28D3E2A870D8FCF15C4A6FE0A6DD1'
 
 $PY_VERSION = '3.12.10'
 $NUPKG      = Join-Path $DIST ("python-" + $PY_VERSION + ".nupkg")
@@ -179,34 +169,6 @@ function Get-ConnectedDevices {
     try { $list = $json | ConvertFrom-Json } catch { return $null }
     if (-not $list) { return $null }
     return @($list)
-}
-
-# Wireless discovery that actually works. The iPhone advertises itself over Bonjour
-# as _apple-mobdev2 (Wi-Fi sync); Apple Mobile Device Service does not always expose
-# such devices through usbmux, so ask Bonjour directly. Each entry carries the real
-# UDID, so it can be used like any other device.
-function Get-Mobdev2Devices {
-    if (-not (Test-Path $PY)) { return @() }
-    # The iPhone only answers when it re-announces itself, so a single browse often
-    # returns nothing even though the device is on the network. Retry a few times.
-    # Force UTF-8 while capturing: an earlier command can leave the console on a
-    # legacy code page, which would turn non-ASCII device names into mojibake.
-    $prevEnc = [Console]::OutputEncoding
-    try {
-        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-        for ($attempt = 1; $attempt -le 3; $attempt++) {
-            $raw = & $PY -m pymobiledevice3 --no-color bonjour mobdev2 --timeout 5 2>$null
-            $txt = ($raw -join "`n")
-            $start = $txt.IndexOf('[')
-            if ($start -lt 0) { continue }
-            try { $list = @($txt.Substring($start) | ConvertFrom-Json) } catch { $list = @() }
-            $list = @($list | Where-Object { $_ -ne $null -and $_.UniqueDeviceID })
-            if ($list.Count -gt 0) { return $list }
-        }
-    } finally {
-        [Console]::OutputEncoding = $prevEnc
-    }
-    return @()
 }
 
 # Runs automatically at the end of "make install": install the Apple USB driver
@@ -383,27 +345,6 @@ function Get-DriverMSI {
     return $true
 }
 
-# Bonjour is a separate MSI from Apple Mobile Device Support; flc needs it only
-# for wireless (Wi-Fi) discovery, so it is fetched on its own and cached the
-# same way.
-function Get-BonjourMSI {
-    if (Test-Path $BONJOURMSI) { return $true }
-    Write-Host 'Downloading Bonjour (mDNS responder) from apple.com (~2.6 MB)...'
-    if (-not (Test-Path $DRIVERDIR)) { New-Item -ItemType Directory -Force -Path $DRIVERDIR | Out-Null }
-    $tmp = $BONJOURMSI + '.part'
-    $ProgressPreference = 'SilentlyContinue'
-    try { curl.exe -L --fail -s -o $tmp $BONJOUR_URL } catch {}
-    if (-not (Test-Path $tmp)) { Write-Host 'Download failed.'; return $false }
-    $h = (Get-FileHash $tmp -Algorithm SHA256).Hash
-    if ($h -ne $BONJOUR_SHA) {
-        Write-Host 'ERROR: downloaded Bonjour hash does not match the official value.'
-        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-        return $false
-    }
-    Move-Item $tmp $BONJOURMSI -Force -ErrorAction Stop
-    return $true
-}
-
 # configure: download every official material into assets\ (idempotent).
 function Invoke-Configure {
     Write-Host '=== flc configure ==='
@@ -468,14 +409,6 @@ function Invoke-Configure {
     } else {
         if (Get-DriverMSI) { Write-Host '[ok] Apple driver MSI ready.' }
         else { Write-Host '[FAIL] driver MSI download failed.'; $ok = $false }
-    }
-
-    # 3b) Bonjour MSI - a separate Apple package, needed only for Wi-Fi discovery
-    if (Test-Path $BONJOURMSI) {
-        Write-Host '[skip] Bonjour MSI already present.'
-    } else {
-        if (Get-BonjourMSI) { Write-Host '[ok] Bonjour MSI ready.' }
-        else { Write-Host '[FAIL] Bonjour MSI download failed.'; $ok = $false }
     }
 
     # 4) DDI
@@ -933,16 +866,6 @@ function Show-Status {
     } else {
         Write-Host 'Offline DDI image     : absent (run "flc configure")'
     }
-    if (Test-Path $PY) {
-        $netDevs = Get-NetworkDevices
-        if ($netDevs.Count -gt 0) {
-            Write-Host ("Wireless (Wi-Fi)      : " + $netDevs.Count + " iPhone(s) visible over Wi-Fi")
-        } else {
-            Write-Host 'Wireless (Wi-Fi)      : none visible (turn on once with: flc devices wifi)'
-        }
-    }
-    # Discovery silently finds nothing while Apple's mDNS responder is stopped.
-    Write-Host ('mDNS/Bonjour          : ' + (Get-BonjourState))
     Write-Host '--------------------------------------------'
     Show-Devices
     Write-Host '============================================'
@@ -1065,16 +988,6 @@ function Do-Drivers($drvArgs) {
                 Write-Host '   Offline installer: NO   (run "flc configure" to download it)'
             }
             Write-Host ''
-            Write-Host '2) Bonjour (Apple mDNS responder) - only needed for Wi-Fi/wireless use'
-            Write-Host ('   ' + (Get-BonjourState))
-            if (Test-Path $BONJOURMSI) {
-                $bmb = [math]::Round((Get-Item $BONJOURMSI).Length/1MB,1)
-                Write-Host ("   Offline installer: YES  assets\drivers\Bonjour64.msi ($bmb MB)")
-            } else {
-                Write-Host '   Offline installer: NO   (run "flc configure" to download it)'
-            }
-            Write-Host '   Separate MSI from 1); "flc drivers install" installs and starts it.'
-            Write-Host ''
             Write-Host 'Note: the wintun tunnel driver is bundled inside pymobiledevice3 and needs no separate install.'
         }
         '^(status|-s)$' {
@@ -1097,7 +1010,6 @@ function Do-Drivers($drvArgs) {
             } else {
                 Write-Host 'Apple USB device nodes: none present (connect an iPhone to see them).'
             }
-            Write-Host ('Bonjour Service (mDNS) : ' + (Get-BonjourState))
         }
         '^(install|-i)$' {
             if (Invoke-Elevated @($CliArgs)) { return }
@@ -1107,13 +1019,7 @@ function Do-Drivers($drvArgs) {
             if (Invoke-Elevated @($CliArgs)) { return }
             Uninstall-Drivers -ClearAll:$clearAll
         }
-        '^(wifi|wireless|-w)$' {
-            # Apple's mDNS responder - while it is stopped no iPhone is ever
-            # found over Wi-Fi, and every lookup just returns nothing.
-            if (Invoke-Elevated @($CliArgs)) { return }
-            Start-BonjourService
-        }
-        default { Write-Host 'Unknown drivers action. Use: flc drivers list|status|install|uninstall|wifi'; exit 1 }
+        default { Write-Host 'Unknown drivers action. Use: flc drivers list|status|install|uninstall'; exit 1 }
     }
 }
 
@@ -1140,48 +1046,6 @@ function Install-Drivers {
         Write-Host 'Install finished but the service is not registered. Check logs\amds-install.log'
     }
     Log 'drivers install'
-    # Bonjour is a separate MSI and is what makes wireless discovery possible.
-    [void](Install-Bonjour)
-}
-
-# Bonjour (Apple's mDNS responder) is NOT part of Apple Mobile Device Support -
-# it is a separate MSI. Without its service running, an iPhone is never
-# discovered over Wi-Fi (every lookup just returns nothing). Install it from the
-# official Apple CDN and leave the service running and set to Automatic, so a
-# fresh machine gets working wireless discovery from "flc drivers install".
-function Install-Bonjour {
-    Write-Host ''
-    Write-Host '=== Installing Bonjour (mDNS responder for Wi-Fi discovery) ==='
-    $pre = Get-Service -Name $BONJOUR_SERVICE -ErrorAction SilentlyContinue
-    if ($pre) {
-        Write-Host 'Bonjour Service is already registered - no install needed.'
-    } else {
-        if (-not (Test-Path $BONJOURMSI)) {
-            Write-Host 'Offline installer not found. Downloading from apple.com (~2.6 MB)...'
-            if (-not (Get-BonjourMSI)) {
-                Write-Host 'ERROR: Bonjour installer unavailable. Check network or run "flc configure".'
-                return $false
-            }
-        }
-        Write-Host 'Running silent install...'
-        if (-not (Test-Path $LOGDIR)) { New-Item -ItemType Directory -Force -Path $LOGDIR | Out-Null }
-        $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i',$BONJOURMSI,'/qn','/norestart','/L*v',(Join-Path $LOGDIR 'bonjour-install.log')) -Wait -PassThru
-        Write-Host ('msiexec exit code: ' + $p.ExitCode)
-        Start-Sleep -Seconds 2
-    }
-    $svc = Get-Service -Name $BONJOUR_SERVICE -ErrorAction SilentlyContinue
-    if (-not $svc) {
-        Write-Host 'Bonjour Service is not registered. See logs\bonjour-install.log'
-        return $false
-    }
-    if ($svc.Status -ne 'Running') {
-        try { Start-Service -Name $BONJOUR_SERVICE -ErrorAction Stop } catch {}
-    }
-    try { Set-Service -Name $BONJOUR_SERVICE -StartupType Automatic -ErrorAction Stop } catch {}
-    $now = Get-Service -Name $BONJOUR_SERVICE
-    Write-Host ('Bonjour Service: ' + $now.Status + ' (' + $now.StartType + ')')
-    Log 'drivers install bonjour'
-    return $true
 }
 
 function Uninstall-Drivers([switch]$ClearAll) {
@@ -1226,20 +1090,7 @@ function Show-Devices {
         # An entry without a UDID cannot be targeted; don't show a blank row.
         if (-not $udid) { continue }
         $conn = $d.ConnectionType
-        if ($conn -eq 'Network') { $conn = 'Wi-Fi' }
         [void]$rows.Add([pscustomobject]@{ Name=$d.DeviceName; Prod=$d.ProductType; Ios=$d.ProductVersion; Udid=$udid; Conn=$conn; Bare=$false })
-    }
-
-    # 2) wireless devices found over Bonjour (_apple-mobdev2). AMDS does not always
-    #    list them, so without this a Wi-Fi iPhone never shows up.
-    foreach ($w in (Get-Mobdev2Devices)) {
-        $udid = $w.UniqueDeviceID
-        if (-not $udid) { $udid = $w.Identifier }
-        if (-not $udid) { continue }
-        $dup = $false
-        foreach ($r in $rows) { if ($r.Udid -eq $udid) { $dup = $true; break } }
-        if ($dup) { continue }
-        [void]$rows.Add([pscustomobject]@{ Name=$w.DeviceName; Prod=$w.ProductType; Ios=$w.ProductVersion; Udid=$udid; Conn='Wi-Fi'; Bare=$false })
     }
 
     if ($rows.Count -eq 0) {
@@ -1258,12 +1109,6 @@ function Show-Devices {
         $ver  = if ($r.Ios) { ' iOS ' + $r.Ios } else { '' }
         Write-Host ("  [{0}] {1}  {2}{3}  UDID: {4}  ({5})" -f $i, $name, $prod, $ver, $r.Udid, $r.Conn)
     }
-    if (-not ($rows | Where-Object { $_.Conn -eq 'Wi-Fi' })) {
-        Write-Host '  (none over Wi-Fi - turn it on once on USB with: flc devices wifi)'
-        # A stopped mDNS responder is the usual reason nothing is ever found.
-        $bs = Get-BonjourState
-        if ($bs -notmatch '^Running') { Write-Host ('  mDNS/Bonjour        : ' + $bs) }
-    }
 }
 
 function Do-Devices($devArgs) {
@@ -1273,73 +1118,6 @@ function Do-Devices($devArgs) {
         '^(list|-l)$' {
             Show-Devices
             Log 'devices list'
-        }
-        '^(wifi|wireless|-w)$' {
-            # "flc devices wifi" (default on) / "flc devices wifi on|off"
-            $state = 'on'
-            if ($extra.Count -gt 0 -and $extra[0] -match '^(off|-f|disable)$') { $state = 'off' }
-            Set-DeviceWifi $state
-        }
-        '^(browse|-b)$' {
-            [void](Ensure-BonjourRunning)
-            Write-Host 'Browsing for iPhones advertising RemotePairing over Bonjour (a few seconds)...'
-            Invoke-Py -NoColor @('remote','browse')
-            Write-Host ''
-            # The iPhone advertises Wi-Fi sync as _apple-mobdev2. That is the discovery
-            # which actually works, so show what it finds as well.
-            $md = Get-Mobdev2Devices
-            Write-Host 'iPhones answering over Bonjour as Wi-Fi sync (_apple-mobdev2):'
-            if ($md.Count -eq 0) {
-                Write-Host '  none.'
-            } else {
-                foreach ($w in $md) {
-                    $nm = if ($w.DeviceName) { $w.DeviceName } else { '(unknown name)' }
-                    Write-Host ("  {0}  {1}  iOS {2}  UDID: {3}  ip: {4}" -f $nm, $w.ProductType, $w.ProductVersion, $w.UniqueDeviceID, $w.ip)
-                }
-            }
-            Write-Host ''
-            Write-Host 'NOTE: the block above is the RemotePairing path (used by "flc devices pair"), which needs'
-            Write-Host 'more than the normal wireless path. An empty list here does NOT mean wireless'
-            Write-Host 'is broken. For cable-free "flc set" the check is:'
-            Write-Host '  flc devices wifi   (once, on USB) -> unplug -> wait ~20 s -> flc devices list'
-            Write-Host 'and the iPhone must appear as (Wi-Fi).'
-            Write-Host 'If you do want to pair here: enable Developer Mode on the iPhone'
-            Write-Host '(Settings > Privacy & Security > Developer Mode), keep it unlocked, same'
-            Write-Host 'subnet (/24) as this PC, Windows network profile Private, no VPN.'
-            Log 'devices browse'
-        }
-        '^(pair|-p)$' {
-            [void](Ensure-BonjourRunning)
-            Write-Host 'Pairing an iPhone over Wi-Fi (RemotePairing, advertised by the device).'
-            Write-Host 'On the iPhone: enable Developer Mode and keep it on the same Wi-Fi network.'
-            Write-Host 'NOTE: iOS 27+ no longer advertises itself, so this list stays empty there.'
-            Write-Host '      On iOS 27+ use instead:  flc devices pair-host'
-            Write-Host 'Pick the device in the list, then enter the code shown here on the iPhone.'
-            if ($extra -and $extra.Count -gt 0) {
-                Invoke-Py -NoColor @('remote','pair','--name',[string]$extra[0])
-            } else {
-                Invoke-Py -NoColor @('remote','pair')
-            }
-            Log 'devices pair'
-        }
-        '^(pair-host|-ph)$' {
-            # iOS 27+ dropped the device-side RemotePairing advertisement. Now the
-            # COMPUTER advertises itself as a "pairable host" and the iPhone starts
-            # the pairing from Settings > Developer > Paired Macs. Nothing happens
-            # until the user opens that screen, so spell out every step.
-            [void](Ensure-BonjourRunning)
-            Write-Host 'iOS 27+ wireless pairing: this PC advertises itself, the iPhone connects.'
-            Write-Host ''
-            Write-Host 'On the iPhone now:'
-            Write-Host '  1. Settings > Privacy & Security > Developer Mode - ON'
-            Write-Host '  2. Join the same Wi-Fi network as this computer'
-            Write-Host '  3. Settings > Developer > Paired Macs - this PC shows under'
-            Write-Host '     "Other Devices" only while that screen is open'
-            Write-Host '  4. Tap it, choose Pair, then type the 6-digit code printed here.'
-            Write-Host ''
-            Write-Host 'Waiting for the iPhone (Ctrl-C to stop)...'
-            Invoke-Py -NoColor @('remote','pair-host')
-            Log 'devices pair-host'
         }
         '^(connect|-c)$' {
             if (Invoke-Elevated @($CliArgs)) { return }
@@ -1378,180 +1156,15 @@ function Do-Devices($devArgs) {
             }
             Log 'devices reconnect'
         }
-        default { Write-Host 'Unknown devices action. Use: flc devices list|connect|wifi|browse|pair|pair-host|disconnect|reconnect'; exit 1 }
+        default { Write-Host 'Unknown devices action. Use: flc devices list|connect|disconnect|reconnect'; exit 1 }
     }
-}
-
-# ---------------- wifi (cable-free / wireless connection) ----------------
-#
-# flc normally talks to the iPhone over USB. Once Wi-Fi syncing is enabled on the
-# device (one time, while it is still on USB), the Apple Mobile Device Service
-# keeps announcing it over Bonjour, so the iPhone shows up in "usbmux list" with
-# ConnectionType "Network" and every flc command (set / ddi / devices) can reach
-# it without a cable - the same userspace tunnel is used, still with no
-# administrator rights.
-
-# Apple's mDNS responder ("Bonjour Service", installed together with Apple Mobile
-# Device Support) is what makes an iPhone discoverable over Wi-Fi.
-function Get-BonjourState {
-    $svc = Get-Service -Name 'Bonjour Service' -ErrorAction SilentlyContinue
-    if ($svc) {
-        if ($svc.Status -eq 'Running') { return 'Running (Wi-Fi discovery available)' }
-        return ('stopped - wireless discovery is off ("flc drivers wifi" starts it)')
-    }
-    return 'NOT FOUND (needed for Wi-Fi discovery - install it with: flc drivers install)'
-}
-
-# Apple's mDNS responder ships as a Manual-start service, so it is very often
-# stopped - and then every wireless lookup silently finds nothing at all, with
-# no hint about why. Check it before any Wi-Fi action and start it when needed
-# (starting a service needs administrator rights, hence the UAC relaunch).
-function Ensure-BonjourRunning {
-    $svc = Get-Service -Name 'Bonjour Service' -ErrorAction SilentlyContinue
-    if (-not $svc) {
-        Write-Host 'Bonjour Service is not installed - an iPhone can never be found over Wi-Fi.'
-        Write-Host 'Install it with:  flc drivers install   (Bonjour is a separate Apple MSI)'
-        return $false
-    }
-    if ($svc.Status -eq 'Running') { return $true }
-
-    Write-Host 'Bonjour Service is stopped - the iPhone cannot be discovered over Wi-Fi.'
-    Write-Host 'Starting it (administrator rights are needed once)...'
-    try {
-        Start-Service -Name 'Bonjour Service' -ErrorAction Stop
-    } catch {
-        if (-not (Invoke-ElevatedWait 'drivers wifi')) {
-            Write-Host 'WARNING: Bonjour Service is still stopped - Wi-Fi discovery will find nothing.'
-            return $false
-        }
-    }
-    Start-Sleep -Seconds 2
-    $now = Get-Service -Name 'Bonjour Service' -ErrorAction SilentlyContinue
-    if ($now -and $now.Status -eq 'Running') {
-        Write-Host 'Bonjour Service is running now.'
-        return $true
-    }
-    Write-Host 'WARNING: Bonjour Service is still stopped - Wi-Fi discovery will find nothing.'
-    return $false
-}
-
-# Worker behind "flc drivers wifi": start Apple's mDNS responder. This needs
-# administrator rights, so it is reached either from an already elevated shell or
-# through the UAC relaunch performed by Invoke-Elevated / Ensure-BonjourRunning.
-function Start-BonjourService {
-    $svc = Get-Service -Name 'Bonjour Service' -ErrorAction SilentlyContinue
-    if (-not $svc) { Write-Host 'Bonjour Service is not installed. Run: flc drivers install'; exit 1 }
-    if ($svc.Status -ne 'Running') {
-        try { Start-Service -Name 'Bonjour Service' -ErrorAction Stop }
-        catch { Write-Host ('ERROR: could not start it: ' + $_.Exception.Message); exit 1 }
-    }
-    # Keep it across reboots so wireless discovery does not break again.
-    try { Set-Service -Name 'Bonjour Service' -StartupType Automatic -ErrorAction Stop } catch {}
-    $now = Get-Service -Name 'Bonjour Service'
-    Write-Host ('Bonjour Service (mDNS) : ' + $now.Status + ' (' + $now.StartType + ')')
-    Write-Host 'Wi-Fi discovery is on - unplug the cable and check with:  flc devices list'
-    Log 'drivers wifi'
-}
-
-function Get-NetworkDevices {
-    $devs = Get-ConnectedDevices
-    if (-not $devs) { return @() }
-    return @($devs | Where-Object { $_ -isnot [string] -and $_.ConnectionType -eq 'Network' })
-}
-
-function Get-DeviceUdid($d) {
-    if ($d.UniqueDeviceID) { return $d.UniqueDeviceID }
-    if ($d.Identifier)     { return $d.Identifier }
-    return ''
-}
-
-function Show-NetworkDevices {
-    Write-Host 'iPhones visible over Wi-Fi:'
-    $net = Get-NetworkDevices
-    if ($net.Count -eq 0) {
-        Write-Host '  none.'
-        Write-Host '  Turn it on once while the iPhone is on USB:  flc devices wifi'
-        Write-Host '  (iPhone unlocked, Wi-Fi on, same network as this PC)'
-        return
-    }
-    $i = 0
-    foreach ($d in $net) {
-        $i++
-        $name = if ($d.DeviceName) { $d.DeviceName } else { '(unknown name)' }
-        $ver  = if ($d.ProductVersion) { ' iOS ' + $d.ProductVersion } else { '' }
-        Write-Host ("  [{0}] {1}{2}  UDID: {3}  (Wi-Fi)" -f $i, $name, $ver, (Get-DeviceUdid $d))
-    }
-}
-
-# Choose which Wi-Fi device to target. An explicit UDID always wins; otherwise
-# the only network device is used, and with several the user is asked.
-function Select-WifiDevice($udid) {
-    if ($udid) { return $udid }
-    $net = Get-NetworkDevices
-    if ($net.Count -eq 0) {
-        Write-Host 'No iPhone is visible over Wi-Fi right now.'
-        Write-Host '  * turn Wi-Fi on once with the iPhone on USB:  flc devices wifi'
-        Write-Host '  * keep the iPhone unlocked, Wi-Fi on, on the same network as this PC'
-        Write-Host '  * see what is discoverable:  flc devices list   /   flc devices browse'
-        return $null
-    }
-    if ($net.Count -eq 1) { return (Get-DeviceUdid $net[0]) }
-    Write-Host 'Several iPhones are visible over Wi-Fi:'
-    $i = 0
-    foreach ($d in $net) {
-        $i++
-        Write-Host ("  [{0}] {1}  UDID: {2}" -f $i, $(if ($d.DeviceName) { $d.DeviceName } else { '(unknown)' }), (Get-DeviceUdid $d))
-    }
-    $ans = (Read-Host 'Which one? (number or UDID, Enter = 1)').Trim()
-    if ($ans -eq '') { return (Get-DeviceUdid $net[0]) }
-    if ($ans -match '^\d+$') {
-        $idx = [int]$ans
-        if ($idx -ge 1 -and $idx -le $net.Count) { return (Get-DeviceUdid $net[$idx - 1]) }
-    }
-    return $ans
-}
-
-function Show-WifiState {
-    $raw = & $PY -m pymobiledevice3 --no-color lockdown wifi-connections 2>$null
-    $txt = ($raw -join ' ').Trim()
-    if ($txt -match 'true')       { Write-Host 'Wi-Fi on iPhone         : ENABLED (the cable can be unplugged)' }
-    elseif ($txt -match 'false')  { Write-Host 'Wi-Fi on iPhone         : off (turn it on with: flc devices wifi)' }
-    else                          { Write-Host 'Wi-Fi on iPhone         : unknown (no iPhone answered)' }
-    return $txt
-}
-
-# Turn Wi-Fi syncing on the iPhone on or off. Flipping it needs the device to be
-# reachable right now (USB, or already over Wi-Fi).
-function Set-DeviceWifi($state) {
-    Ensure-AmdsRunning
-    if ($state -eq 'off') {
-        Write-Host 'Turning Wi-Fi off on the iPhone...'
-        Invoke-Py -NoColor @('lockdown','wifi-connections','off')
-        Start-Sleep -Seconds 1
-        [void](Show-WifiState)
-        Log 'devices wifi off'
-        return
-    }
-    # The iPhone announces itself over mDNS; without the Bonjour responder the
-    # "on" switch looks like it worked but the device never appears afterwards.
-    [void](Ensure-BonjourRunning)
-    Write-Host 'Turning Wi-Fi on for the iPhone (keep it connected for this step)...'
-    Invoke-Py -NoColor @('lockdown','wifi-connections','on')
-    Start-Sleep -Seconds 1
-    [void](Show-WifiState)
-    Write-Host ''
-    Write-Host 'Done. Unplug the cable and keep the iPhone unlocked on the same Wi-Fi network.'
-    Write-Host 'Wait ~20 s, then check it with:  flc devices list'
-    Write-Host 'If it is still not listed as (Wi-Fi): same subnet (same /24), Windows network'
-    Write-Host 'profile set to Private, no VPN, then:  flc devices reconnect'
-    Log 'devices wifi on'
 }
 
 # ---------------- ddi ----------------
 
 function Do-Ddi($ddiArgs) {
     $action = if ($ddiArgs -and $ddiArgs.Count -gt 0) { $ddiArgs[0] } else { '' }
-    # Optional target: "flc ddi install <UDID>" picks one device (e.g. a Wi-Fi one).
+    # Optional target: "flc ddi install <UDID>" picks one device when several are connected.
     $udid = $null
     if ($ddiArgs.Count -gt 1 -and $ddiArgs[1] -notmatch '^-') { $udid = $ddiArgs[1] }
     switch -Regex ($action) {
@@ -1611,14 +1224,16 @@ function New-RoutePath {
 function Do-Set($rest) {
     if (-not $rest) { $rest = @() }
 
-    # Wireless / device selection flags, stripped before coordinates are parsed:
-    #   --wifi|-w          target the iPhone over Wi-Fi (no cable)
-    #   --udid|-U <UDID>   target one specific device (USB or Wi-Fi)
-    $wifi = $false
+    # Device selection flag, stripped before coordinates are parsed:
+    #   --udid|-U <UDID>   target one specific USB device
     $udid = $null
     $clean = @()
     for ($i = 0; $i -lt $rest.Count; $i++) {
-        if ($rest[$i] -match '^(--wifi|-w)$') { $wifi = $true }
+        if ($rest[$i] -match '^(--wifi|-w)$') {
+            Write-Host 'Wireless mode was removed from this version. Connect the iPhone via USB.'
+            Write-Host 'Example: flc set 23.137106 113.331353'
+            exit 1
+        }
         elseif ($rest[$i] -match '^(--udid|-U)$') {
             if ($i + 1 -ge $rest.Count) { Write-Host 'Missing value for --udid. Example: flc set 23.137106 113.331353 --udid 00008110-...'; exit 1 }
             $udid = $rest[$i + 1]; $i++
@@ -1626,27 +1241,10 @@ function Do-Set($rest) {
         else { $clean += $rest[$i] }
     }
     $rest = $clean
-    if ($wifi) {
-        $udid = Select-WifiDevice $udid
-        if (-not $udid) { exit 1 }
-    }
-    elseif (-not $udid) {
-        # Convenience: with no iPhone on USB but one visible over Wi-Fi, use it
-        # automatically instead of failing.
-        $usbDevs = @((Get-ConnectedDevices) | Where-Object { $_ -is [string] -or $_.ConnectionType -ne 'Network' })
-        if ($usbDevs.Count -eq 0 -and (Get-NetworkDevices).Count -gt 0) {
-            $auto = Select-WifiDevice $null
-            if ($auto) {
-                $udid = $auto
-                $wifi = $true
-                Write-Host '[flc] no iPhone on USB - using the one visible over Wi-Fi.'
-            }
-        }
-    }
     # Let every child process (python scripts and pymobiledevice3 alike) target it too.
     if ($udid) {
         $env:PYMOBILEDEVICE3_UDID = $udid
-        Write-Host ("Target device (UDID)  : " + $udid + $(if ($wifi) { '  [Wi-Fi]' } else { '' }))
+        Write-Host ("Target device (UDID)  : " + $udid)
     }
 
     if ($rest.Count -gt 0 -and ($rest[0] -eq 'own' -or $rest[0] -eq '-o' -or $rest[0] -eq '--own')) {
@@ -1656,7 +1254,7 @@ function Do-Set($rest) {
         if ($LASTEXITCODE -ne 0) {
             Write-Host ''
             Write-Host 'Could not reach the iPhone, so the simulated location was not cleared.'
-            Write-Host 'Check: iPhone connected (USB or Wi-Fi), unlocked and trusted - then run again.'
+            Write-Host 'Check: iPhone connected via USB, unlocked and trusted - then run again.'
             Log ('set own failed (exit ' + $LASTEXITCODE + ')') 'ERROR'
             exit 1
         }
@@ -1828,16 +1426,10 @@ function Show-Help {
     Write-Host '  flc drivers list|-l            List required drivers and whether they are present'
     Write-Host '  flc drivers status|-s          Show whether the drivers are installed'
     Write-Host '  flc drivers install|-i         Install drivers (offline MSI if present, else download)'
-    Write-Host '  flc drivers wifi|-w            Start the Bonjour/mDNS service that Wi-Fi discovery needs'
     Write-Host '  flc drivers uninstall|-u [--clear]  Uninstall driver; --clear also wipes Lockdown plists'
     Write-Host ''
-    Write-Host '  flc devices list|-l            List iPhones (USB and Wi-Fi)'
+    Write-Host '  flc devices list|-l            List iPhones connected via USB'
     Write-Host '  flc devices connect|-c         Start service and request pairing (tap Trust on iPhone)'
-    Write-Host '  flc devices wifi|-w [on|off]   Turn Wi-Fi use on/off for the iPhone (once, on USB)'
-    Write-Host '                                 on = use it cable-free afterwards; off = USB only again'
-    Write-Host '  flc devices browse|-b          Browse the local network for iPhones (Bonjour)'
-    Write-Host '  flc devices pair|-p [name]     Pair an iPhone over Wi-Fi (RemotePairing, Developer Mode)'
-    Write-Host '  flc devices pair-host|-ph      iOS 27+ wireless pairing: PC advertises, iPhone connects'
     Write-Host '  flc devices disconnect|-d      Release connections (stop the service)'
     Write-Host '  flc devices reconnect|-r       Restart the service and re-list devices'
     Write-Host ''
@@ -1854,8 +1446,7 @@ function Show-Help {
     Write-Host '  flc set own|-o                 Clear simulation and restore the real location'
     Write-Host '  (  named form still works: flc set -Lat 23.137106 -Lng 113.331353 )'
     Write-Host '  (  short form of --keep: -k <sec> )'
-    Write-Host '  (  wireless: add --wifi|-w, or pick one device with --udid|-U <UDID> )'
-    Write-Host '  (  with no iPhone on USB, a Wi-Fi one is used automatically )'
+    Write-Host '  (  pick one device with --udid|-U <UDID> when several are connected )'
     Write-Host ''
     Write-Host '  flc help|-h                    Show this help'
     Write-Host ''
@@ -1867,12 +1458,6 @@ function Show-Help {
     Write-Host '  flc set 23.137106 113.331353'
     Write-Host '  flc set gpx route.gpx'
     Write-Host '  flc set own'
-    Write-Host ''
-    Write-Host 'Go cable-free (Wi-Fi), after the iPhone is trusted on USB:'
-    Write-Host '  flc devices wifi        (turns Wi-Fi on for the iPhone)'
-    Write-Host '  flc devices list        (the iPhone must appear as Wi-Fi after unplugging)'
-    Write-Host '  flc set 23.137106 113.331353 --wifi'
-    Write-Host '  flc set own --wifi'
     Write-Host ''
 }
 
